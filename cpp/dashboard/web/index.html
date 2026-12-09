@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Synql dashboard (C++)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside>
+  <h1>Synql</h1>
+  <p class="muted">CRDT-replicated SQLite &mdash; C++ port</p>
+
+  <section>
+    <h2>Replicas</h2>
+    <label for="idsInput">Replica ids <span class="muted">(2&ndash;8, comma separated)</span></label>
+    <input id="idsInput" type="text" value="A,B" spellcheck="false" autocomplete="off">
+    <label for="schemaSelect">Schema</label>
+    <select id="schemaSelect"></select>
+    <label class="check"><input id="atomicChk" type="checkbox"> <span>atomic_txn policy <span class="muted">(drop a whole transaction if part of it loses)</span></span></label>
+    <div class="row">
+      <button id="applyBtn" class="primary" title="Create these replicas from scratch">Apply (new replicas)</button>
+      <button id="addBtn" title="Add one empty replica, keep the others">+ Add replica</button>
+    </div>
+  </section>
+
+  <section id="scenarioSection">
+    <h2>Scenario</h2>
+    <select id="scenarioSelect"></select>
+    <p id="scenarioDesc" class="muted small"></p>
+    <button id="loadBtn" class="primary">Load scenario</button>
+  </section>
+
+  <section>
+    <button id="resetBtn">Reset replicas</button>
+  </section>
+
+  <section>
+    <h2>Tables</h2>
+    <div id="schemaBox" class="small"></div>
+  </section>
+</aside>
+
+<main>
+  <h1>Synql: CRDT-replicated SQLite</h1>
+  <p class="muted">Each replica is a SQLite file. Write plain SQL to the user tables; triggers capture the change, Synql replicates it
+    and recomputes a state that satisfies UNIQUE and FOREIGN KEY constraints. Row ids are local to each replica.</p>
+
+  <div class="card">
+    <div class="row wrap">
+      <label class="inline">Run SQL on <select id="targetSelect"></select></label>
+      <label class="check inline"><input id="txnChk" type="checkbox"> <span>as one transaction</span></label>
+      <label class="inline"><select id="exampleSelect"></select></label>
+    </div>
+    <textarea id="sqlInput" rows="4" spellcheck="false">INSERT INTO player(name) VALUES('Alice');</textarea>
+    <div class="row">
+      <button id="runBtn" class="primary">Run SQL</button>
+      <span class="muted small">Ctrl/&#8984; + Enter &middot; several statements separated by <code>;</code></span>
+    </div>
+    <div id="resultBox"></div>
+  </div>
+
+  <div class="card">
+    <div class="row wrap">
+      <label class="inline">From <select id="fromSelect"></select></label>
+      <label class="inline">To <select id="toSelect"></select></label>
+      <button id="pushBtn" title="Send only the deltas that From has not sent to To yet">Push delta &rarr;</button>
+      <button id="bothBtn" title="Push in both directions">Sync both ways &#8644;</button>
+      <button id="allBtn" class="primary" title="Every replica receives every other replica's whole state">Sync all replicas</button>
+    </div>
+    <p class="muted small">With 3+ replicas, <em>Push</em> relays only the sender's own changes; <em>Sync all</em> exchanges the full state between every pair.</p>
+  </div>
+
+  <div id="banner" class="banner warn">Loading&hellip;</div>
+  <div id="grid" class="grid"></div>
+
+  <h2>Log</h2>
+  <div id="logBox"></div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
