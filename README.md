@@ -1,94 +1,109 @@
-# Synql prototype (Python + SQLite)
+# Synql (C++)
 
-Two (or more) SQLite replicas, no coordination. Merge = CRDT join; integrity = computed state + compensation.
+A C++17 port of [Synql](https://github.com/coast-team/synql) (Python reference: `Synql-main`): **SQLite replicas that
+stay consistent without coordination**. Every replica is a normal SQLite file. You write plain SQL to the user
+tables; triggers capture each change, Synql turns it into a CRDT delta, exchanges deltas with the other replicas and
+recomputes a state that always satisfies `UNIQUE` and `FOREIGN KEY` constraints (add-wins for `RESTRICT`,
+remove-wins for `CASCADE`, abort semantics + compensation, optional all-or-nothing transactions).
 
-    pip install -r requirements.txt
-    pytest -q                     # 97 tests
-    python demo.py                # Fig 12 -> Fig 19 on two replicas
-    streamlit run dashboard.py    # interactive demo
+## Build and run (macOS / VS Code terminal)
 
-## Use it with plain SQL
-```python
-A = Replica("a.db", "A", contest_schema()); B = Replica("b.db", "B", contest_schema())
-A.execute("INSERT INTO player(name) VALUES('Alice')")      # triggers capture -> CRDT metadata
-B.execute("INSERT INTO player(name) VALUES('Alice')")
-sync(A, B)                                                  # delta exchange; one Alice survives
-with A.transaction():                                       # statements validated/replicated together
-    A.execute("DELETE FROM contest WHERE id = 1")
+```bash
+# 1. be in the project folder: the one that contains CMakeLists.txt (NOT examples/ or build/)
+cd ~/Downloads/synql_crdt_database
+ls CMakeLists.txt            # must print the file name
+
+# 2. one-time tools
+xcode-select --install       # compiler (skip if already installed)
+brew install cmake           # skip if `cmake --version` works
+
+# 3. configure + build (the first run downloads SQLite, nlohmann/json and cpp-httplib: needs internet)
+rm -rf build                 # only needed if an old build/ folder exists
+cmake -S . -B build
+cmake --build build -j
+
+# 4. run
+./build/dashboard            # then open http://localhost:8080
+./build/synql_demo           # the paper's example (Figures 12 / 19)
+./build/custom_sql           # your own schema (customers / products / orders)
+./build/txn_atomicity        # experiment: default vs atomic_txn policy
+./build/synql_tests          # 62 tests (or: cd build && ctest --output-on-failure)
 ```
-User tables carry a *local* `id INTEGER PRIMARY KEY AUTOINCREMENT` (never replicated; differs per replica) and are
-rewritten from the computed state after every local change or merge. The connection runs with `foreign_keys=OFF`
-(SQLite's default), so Synql, not SQLite, decides FK behaviour: a deleted parent hides its CASCADE dependents
-(without marking them deleted, as in the paper), RESTRICT violations and dangling references raise `IntegrityError`
-and the user tables roll back to the replicated truth.
 
-| Paper concept | Where |
-|---|---|
-| Labeled timestamps `c@replica` (total order) | `parse()`, `_tick()`, `_observe()` in `replica.py` |
-| LWW register per field | `_merge()` |
-| CLFlag (odd = deleted) | `_synql_tuple.flag`, merge = max |
-| Delta sync | `_synql_log`, `push()` / `receive()`, `full_delta()` for 3+ replicas |
-| Auto-increment ids not replicated | `_synql_map` + `_materialize()` |
-| Computed state, steps 1-4 | `_compute()` |
-| Compensation cases (i), (ii) | `_compensate()` (called by `insert/delete/update`) |
-| SQL triggers capturing user changes | `_capture_triggers()`, `flush()` |
-| RESTRICT = add-win, CASCADE = remove-win | `ForeignKey.on_delete` in `schema.py` |
+> `CMake Error: The source directory ".../examples" does not appear to contain CMakeLists.txt` means the command was
+> run from inside `examples/`. `cd ..` to the project root first.
 
-## Comparison with the authors' repository (coast-team/synql, last commit 2023-02-28)
-| Topic | Authors' repo | This prototype |
-|---|---|---|
-| Design | Earlier CRR-style design: `pull_from` writes undo entries at merge time (steps A-E in `_CONFLICT_RESOLUTION`) | Paper's design: merge only joins CRDTs, integrity comes from a deterministic computed state |
-| CLFlag / computed state / local compensation (Fig 19-22) | **Not present** (no flag, no compensation code) | Implemented |
-| `delta()` | Raises `NotImplementedError("Unfinished implementation")`; sync = attach the whole remote DB | Delta log per peer (`push`), plus `full_delta()` |
-| SQL triggers | Yes, generated from the parsed schema; supports `rowid`, multi-column unique/FK, NULLs, ON UPDATE actions, SET NULL | Yes, but fixed per-relation; single unique key, single-column FKs, no NULLs, no ON UPDATE, no SET NULL |
-| RESTRICT -> CASCADE chain (test `test_concur_del_fk_restrict_rec`) | Restores X for Z -RESTRICT-> Y -CASCADE-> X | Same, after the fix described below (`tests/test_repo_parity.py`) |
+## The dashboard
 
-**Finding.** Read literally, step 2 of the paper restores only tuples referenced through abort (RESTRICT) links; then step 4
-removes the restored tuple again if it has a CASCADE link to a deleted tuple, which loses the add-win insertion. The repo
-test above shows the intended behaviour, so `_compute` treats a tuple referenced via RESTRICT as *required* and restores everything
-it references, and `_compensate` follows the same rule. Worth raising with your supervisor/authors as an ambiguity in the paper.
+`./build/dashboard [--port 8080] [--replicas A,B,C] [--schema contest|shop] [--atomic]`
 
-## Remaining simplifications (state them in the report)
-- One unique key per relation; single-column FKs; NOT NULL columns; no cyclic FKs; no ON UPDATE actions.
-- `push()` relays only a replica's own deltas; use `full_delta()` for 3+ replicas.
-- Compensation for FK *updates* is our reading of cases (i)/(ii).
-- A user transaction is validated on exit (`transaction()`), not isolated while it runs.
+* **Give the replicas**: type 2 to 8 ids (`A,B,C`) and press *Apply*, or start with `--replicas A,B,C`.
+  *+ Add replica* adds an empty replica to the running session (then *Sync all replicas* brings it up to date).
+  Pick the schema (the paper's `contest` schema or a `shop` schema) and the `atomic_txn` policy there too.
+* **Run SQL on any replica**: `INSERT / UPDATE / DELETE` go through the replication layer; `SELECT` shows its result
+  table under the box. Several statements separated by `;` are allowed; *as one transaction* makes them one atomic
+  delta (and rolls everything back if one fails). Ctrl/Cmd+Enter runs.
+* **Sync**: *Push delta* sends only what the sender has not sent yet and only the sender's **own** changes;
+  *Sync both ways* does that in both directions; *Sync all replicas* exchanges the full state between every pair (use
+  this with 3+ replicas, or after adding one).
+* Each replica card has two tabs: **User tables** (the computed state your application sees; note the *local*
+  auto-increment ids differ between replicas) and **Replicated state** (CRDT metadata: tuple id `counter@replica`,
+  deletion flag, whether it is in the computed state; amber = deleted but restored by abort semantics).
+* The banner tells you whether all replicas have converged. Scenarios from the paper load into the first two replicas.
 
-## Future work from the progress report
+It runs arbitrary SQL, so it listens on `127.0.0.1` only (`--host` can change that; `ATTACH` / `VACUUM` are refused).
 
-### 1. Unifying `_synql_log` and `_synql_fklog` (authors' repo, `unified_log.patch`)
-These two tables only exist in the authors' implementation, so the change is a patch against `coast-team/synql`
-(`git apply unified_log.patch`, enable with `Config(unified_log=True)`). One physical table `_synql_unified_log`
-(`val` for value changes, `foreign_row_ts/peer` for FK changes, same primary key and `(peer, ts)` index) replaces both;
-`_synql_log` / `_synql_fklog` remain as read-only views so the rest of the engine is untouched. Pull copies one table
-instead of two and the context update is one statement instead of two.
+## Using the library
 
-| Criterion | Result |
-|---|---|
-| Correctness | The authors' 39 tests pass in both modes (`SYNQL_UNIFIED=1 pytest test`); the helpers compare replica state through the views. |
-| Code complexity | Dual-mode patch: +92/-4 lines in `crr.py` (compat views + two code paths). A replacement instead of an option would *remove* the duplicated table/index/insert/update definitions; not measured. |
-| Sync efficiency | `experiments/bench_unified_log.py`: pull of 2 x n rows (n=2000: 1.18 s vs 1.16 s; n=8000: 18.3 s vs 19.2 s, median of 3). No clear difference, within noise. |
-| Metadata storage | n=2000: identical file size (1,245,184 B); n=8000: 4,538,368 B vs 4,591,616 B (+1.2%) because every row carries the two nullable FK columns. |
-| Side finding | `pull_from` time grows much faster than linearly (4x rows -> ~15x time) in both modes. |
+```cpp
+#include "synql/replica.hpp"
+using namespace synql;
 
-Conclusion: unifying is behaviour-preserving and simplifies the schema, but brings no measurable sync or storage win here.
+Replica A("a.db", "A", contest_schema());
+Replica B("b.db", "B", contest_schema());
 
-### 2. Transaction-aware CRDT grouping (this prototype)
-- Every SQL transaction (`with r.transaction():`, or one statement in autocommit) gets a transaction id (labeled timestamp).
-  Its operations travel as **one delta** (`{"txn": ..., "tuples": [...]}`) and are merged in one SQLite transaction,
-  so a replica never exposes half of a transaction. Each tuple stores its creation transaction (grow-only, merge = set once).
-- Optional policy `Replica(..., atomic_txn=True)`: if the integrity rules (unique conflict, dangling reference) keep only
-  *some* of the tuples a transaction inserted, the rest are dropped too (fixpoint, recomputed deterministically; a fully
-  lost transaction can revive if its blocker is itself dropped). The policy is our design choice; the paper does not define it.
+A.execute("INSERT INTO player(name) VALUES('Alice')");   // plain SQL
+B.execute("INSERT INTO player(name) VALUES('Alice')");   // concurrent duplicate
+sync(A, B);                                              // exchange deltas both ways
+// -> one Alice on both replicas, identical computed state
 
-`python experiments/txn_atomicity.py` (60 random runs, 3 replicas, 40 concurrent multi-statement transactions):
+{ auto tx = A.transaction();                             // validated + replicated as ONE delta
+  A.execute("INSERT INTO contest(name) VALUES('C1')");
+  A.execute("INSERT INTO game(contest) VALUES(1)"); }
+```
 
-| Policy | Converged | Multi-tuple txns | Partially surviving txns | Tuples kept |
-|---|---|---|---|---|
-| default (grouped delivery only) | 60/60 | 622 | 80 | 66.4% |
-| `atomic_txn=True` | 60/60 | 624 | 0 | 58.8% |
+Custom schemas: `Schema({Relation{"name", {fields}, {unique fields}, {ForeignKey{field, ref, "RESTRICT"|"CASCADE"}}}, ...})`
+(see `examples/custom_sql.cpp`). Direct CRDT calls (`insert / remove / update`), `local_log()`, `receive()`,
+`full_delta()`, `view()` and `dump_state()` mirror the Python API.
 
-Consistency: no partial transactions with `atomic_txn`, at the price of discarding more tuples. Conflict resolution:
-decisions now depend on transaction membership, not only on a tuple's own constraints. Convergence: unchanged (computed
-state is still a function of the merged replicated state). The two runs do not execute identical workloads (operations
-depend on each replica's local state), so the kept-% comparison is indicative only.
+## Layout
+
+```
+include/synql/  src/     the library (schema, replica, scenarios, workload)
+dashboard/               web dashboard: main.cpp (HTTP), dashboard_state.* (logic), web/ (index.html, app.js, style.css)
+examples/                demo.cpp, custom_sql.cpp
+experiments/             txn_atomicity.cpp
+tests/                   62 tests: ports of the Python test files + dashboard + C++-specific regressions
+tools/                   replay.cpp + parity/compare.py: differential test against the Python implementation
+```
+
+## Verification against the Python reference
+
+* `tests/` ports `test_synql.py`, `test_sql_layer.py`, `test_transactions.py`, `test_repo_parity.py` and the
+  dashboard flows (the Python suite has 97 test cases; its parametrised cases are loops here).
+* `tools/parity/compare.py` generates random operation scripts (SQL on 2-3 replicas, transactions, deltas, three
+  different FK shapes), replays each with the Python reference **and** with `build/synql_replay`, and requires identical
+  operation outcomes, computed views, replicated state (flags, registers, txn ids), user tables and delta logs:
+
+  ```bash
+  python3 tools/parity/compare.py --ref /path/to/Synql-main --replay build/synql_replay --scripts 200
+  ```
+
+## Differences from the Python version
+
+* Compiled C++17; JSON via nlohmann/json, SQLite amalgamation downloaded by CMake.
+* `execute()` rejects several statements in one call (like Python's sqlite3). `TransactionGuard` is RAII
+  (`auto tx = r.transaction();`) and nested guards only commit at the outermost one.
+* `query_table()` returns SELECT results with the column order kept; `QueryTable`.
+* Replica ids must not contain `@`; the dashboard also limits them to 1-16 letters/digits/`_`/`-`, unique
+  case-insensitively (ids name files).
